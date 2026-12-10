@@ -275,6 +275,19 @@ textarea:focus-visible {
 }
 .empty-state b { display: block; color: var(--text); margin-bottom: 6px; font-size: 1rem; }
 
+.load-more-wrap {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 10px 0 4px;
+}
+.load-more-hint {
+  color: var(--muted-2);
+  font-size: 0.86rem;
+}
+
 .user-card {
   display: flex;
   gap: 14px;

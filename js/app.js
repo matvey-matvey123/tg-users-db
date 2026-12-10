@@ -1,9 +1,12 @@
 "use strict";
 
 const DATA_URL = "data/users.json";
+const PAGE_SIZE = 240;
 
 let database = [];
 let lastResults = [];
+let lastQuery = "";
+let visibleCount = PAGE_SIZE;
 
 const $ = (id) => document.getElementById(id);
 
@@ -42,19 +45,9 @@ function avatarLetter(user) {
   return source.replace(/^@/, "").charAt(0).toUpperCase() || "?";
 }
 
-function avatarUrl(username) {
-  const u = clean(username).replace(/^@/, "");
-  if (!u) return null;
-  // Публичный аватар Telegram по username (может не загрузиться — есть fallback).
-  return "https://t.me/i/userpic/320/" + encodeURIComponent(u) + ".jpg";
-}
-
 function userInitialsMarkup(user) {
-  const url = avatarUrl(user.username);
-  const letter = escapeHtml(avatarLetter(user));
-  if (!url) return '<span aria-hidden="true">' + letter + "</span>";
-  return '<img src="' + escapeHtml(url) + '" alt="" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline\'">' +
-    '<span style="display:none" aria-hidden="true">' + letter + "</span>";
+  // Локальные инициалы: без внешних запросов к t.me и без лишних 404.
+  return '<span aria-hidden="true">' + escapeHtml(avatarLetter(user)) + "</span>";
 }
 
 function matches(user, query) {
@@ -154,6 +147,7 @@ function userCardMarkup(user, index) {
 
 function renderResults(users, query) {
   lastResults = users;
+  lastQuery = query;
   const container = $("results");
   const status = $("status");
 
@@ -172,10 +166,23 @@ function renderResults(users, query) {
     return;
   }
 
+  const shown = users.slice(0, visibleCount);
   const label = users.length === 1 ? "запись" : (users.length < 5 ? "записи" : "записей");
-  status.textContent = "Показано: " + users.length + " " + label + (query ? " по запросу «" + query + "»" : "") + ".";
+  status.textContent = "Показано: " + shown.length + " из " + users.length + " " + label +
+    (query ? " по запросу «" + query + "»" : "") + ".";
   status.className = "status";
-  container.innerHTML = users.map(userCardMarkup).join("");
+
+  let markup = shown.map(userCardMarkup).join("");
+  if (users.length > shown.length) {
+    markup +=
+      '<div class="load-more-wrap">' +
+        '<button type="button" class="btn btn-ghost" id="load-more">Показать ещё ' +
+          Math.min(PAGE_SIZE, users.length - shown.length) +
+        "</button>" +
+        '<span class="load-more-hint">Осталось: ' + (users.length - shown.length) + "</span>" +
+      "</div>";
+  }
+  container.innerHTML = markup;
 }
 
 function infoItem(label, valueHtml, full) {
@@ -303,6 +310,11 @@ function updateStats() {
   const withUsername = database.filter((u) => clean(u.username)).length;
   $("stat-usernames").textContent = String(withUsername);
 
+  const publicCount = database.filter((u) =>
+    Array.isArray(u.tags) && u.tags.some((tag) => ["канал", "бот", "channel", "bot"].includes(normalize(tag)))
+  ).length;
+  $("stat-public").textContent = String(publicCount);
+
   let latest = "";
   for (const u of database) {
     const d = String(u.last_seen || u.first_seen || "");
@@ -315,6 +327,7 @@ function applySearch() {
   const query = $("search-input").value.trim();
   const sort = $("sort-select").value;
   const filtered = database.filter((user) => matches(user, query));
+  visibleCount = PAGE_SIZE;
   renderResults(sortUsers(filtered, sort), query);
   openByHash();
 }
@@ -360,6 +373,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   sortSelect.addEventListener("change", applySearch);
 
   $("results").addEventListener("click", (e) => {
+    if (e.target.closest("#load-more")) {
+      visibleCount += PAGE_SIZE;
+      renderResults(lastResults, lastQuery);
+      return;
+    }
     const btn = e.target.closest("[data-index]");
     if (!btn) return;
     openUser(Number(btn.getAttribute("data-index")), true);
