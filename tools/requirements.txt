@@ -1,0 +1,2 @@
+# Optional: needed only for tools/tg_pull.py (pulling contacts from Telegram API)
+telethon>=1.36.0
