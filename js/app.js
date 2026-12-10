@@ -5,147 +5,377 @@ const DATA_URL = "data/users.json";
 let database = [];
 let lastResults = [];
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  }[c]));
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
 }
 
-function normalize(v) {
-  return String(v == null ? "" : v).toLowerCase().replace(/^@/, "").trim();
+function normalize(value) {
+  return String(value == null ? "" : value).toLowerCase().replace(/^@/, "").trim();
+}
+
+function digits(value) {
+  return String(value == null ? "" : value).replace(/\D+/g, "");
+}
+
+function displayName(user) {
+  const name = clean(user.name);
+  if (name) return name;
+  if (user.username) return "@" + clean(user.username);
+  if (user.id != null) return "ID " + user.id;
+  return "Без имени";
+}
+
+function clean(value) {
+  return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+}
+
+function avatarLetter(user) {
+  const source = clean(user.name) || clean(user.username) || String(user.id || "?");
+  return source.replace(/^@/, "").charAt(0).toUpperCase() || "?";
+}
+
+function avatarUrl(username) {
+  const u = clean(username).replace(/^@/, "");
+  if (!u) return null;
+  // Публичный аватар Telegram по username (может не загрузиться — есть fallback).
+  return "https://t.me/i/userpic/320/" + encodeURIComponent(u) + ".jpg";
+}
+
+function userInitialsMarkup(user) {
+  const url = avatarUrl(user.username);
+  const letter = escapeHtml(avatarLetter(user));
+  if (!url) return '<span aria-hidden="true">' + letter + "</span>";
+  return '<img src="' + escapeHtml(url) + '" alt="" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline\'">' +
+    '<span style="display:none" aria-hidden="true">' + letter + "</span>";
 }
 
 function matches(user, query) {
   const q = normalize(query);
-  if (!q) return false;
+  if (!q) return true;
+
+  const qDigits = digits(query);
   const username = normalize(user.username);
   const name = normalize(user.name);
+  const phone = normalize(user.phone);
+  const phoneDigits = digits(user.phone);
+
   if (user.id != null && String(user.id) === q) return true;
-  if (username === q) return true;
-  if (user.usernames && user.usernames.some((u) => normalize(u.value) === q)) return true;
-  if (user.names && user.names.some((n) => normalize(n.value).includes(q))) return true;
-  if (username.includes(q)) return true;
-  if (name.includes(q)) return true;
-  if (user.phone && normalize(user.phone).includes(q)) return true;
+  if (username && username === q) return true;
+  if (qDigits && phoneDigits && phoneDigits.indexOf(qDigits) !== -1) return true;
+  if (username && username.indexOf(q) !== -1) return true;
+  if (name && name.indexOf(q) !== -1) return true;
+  if (phone && phone.indexOf(q) !== -1) return true;
+
+  if (Array.isArray(user.usernames)) {
+    for (const item of user.usernames) {
+      const v = normalize(item && item.value);
+      if (v && (v === q || v.indexOf(q) !== -1)) return true;
+    }
+  }
+  if (Array.isArray(user.names)) {
+    for (const item of user.names) {
+      const v = normalize(item && item.value);
+      if (v && v.indexOf(q) !== -1) return true;
+    }
+  }
+  if (Array.isArray(user.tags)) {
+    for (const tag of user.tags) {
+      const v = normalize(tag);
+      if (v && v.indexOf(q) !== -1) return true;
+    }
+  }
+  if (user.bio && normalize(user.bio).indexOf(q) !== -1) return true;
   return false;
 }
 
-function renderHistoryBlock(title, rows, current) {
-  if (!rows || rows.length === 0) return "";
-  let body = "";
-  for (const r of rows) {
-    const isCurrent = current && normalize(r.value) === normalize(current);
-    body += `<tr><td class="value">${escapeHtml(r.value)}${isCurrent ? ' <span class="badge">сейчас</span>' : ""}</td><td class="period">${escapeHtml(r.period || "")}</td></tr>`;
+function sortUsers(users, mode) {
+  const copy = users.slice();
+  if (mode === "id") {
+    copy.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+    return copy;
   }
-  return `<details class="history-block"><summary>${escapeHtml(title)}</summary><table>${body}</table></details>`;
+  if (mode === "recent") {
+    copy.sort((a, b) => {
+      const da = String(b.last_seen || b.first_seen || "");
+      const db = String(a.last_seen || a.first_seen || "");
+      if (da !== db) return da.localeCompare(db);
+      return displayName(a).localeCompare(displayName(b), "ru");
+    });
+    return copy;
+  }
+  copy.sort((a, b) => displayName(a).localeCompare(displayName(b), "ru", { sensitivity: "base" }));
+  return copy;
 }
 
-function row(k, vHtml) {
-  return `<div class="info-row"><span class="k">${escapeHtml(k)}</span><span class="v">${vHtml || "—"}</span></div>`;
+function formatDate(value) {
+  const raw = clean(value);
+  if (!raw) return "";
+  // ISO YYYY-MM-DD
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return m[3] + "." + m[2] + "." + m[1];
+  return raw;
 }
 
-function avatarUrl(username) {
-  if (!username) return null;
-  return `https://t.me/i/userpic/320/${username}.jpg`;
+function buildMeta(user) {
+  const parts = [];
+  if (user.id != null) parts.push("<span>ID " + escapeHtml(user.id) + "</span>");
+  if (user.phone) parts.push("<span>" + escapeHtml(user.phone) + "</span>");
+  if (user.last_seen) parts.push("<span>видели " + escapeHtml(formatDate(user.last_seen)) + "</span>");
+  return parts.join("");
 }
 
-function userCard(user) {
-  const avatar = avatarUrl(user.username);
-  const img = avatar
-    ? `<img src="${avatar}" width="56" height="56" alt="avatar" onerror="this.style.display='none'" style="border-radius:50%;">`
+function renderTags(tags) {
+  if (!Array.isArray(tags) || tags.length === 0) return "";
+  return '<div class="tags">' + tags.slice(0, 4).map((tag) => '<span class="tag">' + escapeHtml(tag) + "</span>").join("") + "</div>";
+}
+
+function userCardMarkup(user, index) {
+  const username = clean(user.username);
+  return (
+    '<button type="button" class="user-card" data-index="' + index + '">' +
+      '<div class="avatar">' + userInitialsMarkup(user) + "</div>" +
+      '<div class="user-card-body">' +
+        '<span class="user-name">' + escapeHtml(displayName(user)) + "</span>" +
+        (username ? '<span class="user-username">@' + escapeHtml(username) + "</span>" : "") +
+        '<div class="user-meta">' + buildMeta(user) + "</div>" +
+        renderTags(user.tags) +
+      "</div>" +
+    "</button>"
+  );
+}
+
+function renderResults(users, query) {
+  lastResults = users;
+  const container = $("results");
+  const status = $("status");
+
+  if (users.length === 0) {
+    status.textContent = query
+      ? "Ничего не найдено по запросу «" + query + "»."
+      : "В базе пока нет записей.";
+    status.className = "status";
+    container.innerHTML =
+      '<div class="empty-state">' +
+        "<b>Пусто</b>" +
+        (query
+          ? "Попробуйте другой username, ID, имя или часть телефона."
+          : "Добавьте записи через admin.html или импортируйте экспорт Telegram.") +
+      "</div>";
+    return;
+  }
+
+  const label = users.length === 1 ? "запись" : (users.length < 5 ? "записи" : "записей");
+  status.textContent = "Показано: " + users.length + " " + label + (query ? " по запросу «" + query + "»" : "") + ".";
+  status.className = "status";
+  container.innerHTML = users.map(userCardMarkup).join("");
+}
+
+function infoItem(label, valueHtml, full) {
+  const safeValue = valueHtml || '<span class="muted">—</span>';
+  return (
+    '<div class="info-item' + (full ? " full" : "") + '">' +
+      '<span class="info-label">' + escapeHtml(label) + "</span>" +
+      '<div class="info-value">' + safeValue + "</div>" +
+    "</div>"
+  );
+}
+
+function linkify(text) {
+  const raw = clean(text);
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) {
+    return '<a href="' + escapeHtml(raw) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(raw) + "</a>";
+  }
+  return escapeHtml(raw);
+}
+
+function renderHistory(title, rows, currentValue) {
+  if (!Array.isArray(rows) || rows.length === 0) return "";
+  const current = normalize(currentValue);
+  const body = rows.map((row) => {
+    const value = clean(row && row.value);
+    const period = clean(row && row.period);
+    if (!value && !period) return "";
+    const isCurrent = current && normalize(value) === current;
+    return (
+      "<tr>" +
+        '<td class="h-value">' + escapeHtml(value || "—") +
+          (isCurrent ? '<span class="badge-current">сейчас</span>' : "") +
+        "</td>" +
+        '<td class="h-period">' + escapeHtml(period || "—") + "</td>" +
+      "</tr>"
+    );
+  }).join("");
+
+  if (!body) return "";
+  return (
+    '<details class="history-block">' +
+      "<summary>" + escapeHtml(title) + "</summary>" +
+      '<table class="history-table"><tbody>' + body + "</tbody></table>" +
+    "</details>"
+  );
+}
+
+function profileMarkup(user) {
+  const username = clean(user.username);
+  const tgLink = username ? "https://t.me/" + encodeURIComponent(username) : null;
+  const idLink = user.id != null ? "https://t.me/id" + String(user.id) : null;
+  const name = displayName(user);
+
+  const links = Array.isArray(user.links) ? user.links.filter(Boolean) : [];
+  const linksHtml = links.length
+    ? links.map((link) => '<div>' + linkify(link) + "</div>").join("")
     : "";
-  const tags = (user.tags && user.tags.length) ? user.tags.map((t) => escapeHtml(t)).join(", ") : "";
-  const links = (user.links && user.links.length)
-    ? user.links.map((l) => `<a href="${escapeHtml(l)}" target="_blank" rel="noopener">${escapeHtml(l)}</a>`).join(", ")
+
+  const tags = Array.isArray(user.tags) && user.tags.length
+    ? user.tags.map((tag) => '<span class="tag">' + escapeHtml(tag) + "</span>").join(" ")
     : "";
-  const idHtml = user.id != null ? `<a href="https://t.me/id/${escapeHtml(user.id)}">${escapeHtml(user.id)}</a>` : "";
-  return `<button class="close-btn" onclick="closeModal()" aria-label="Закрыть">&times;</button>
-    <h2>${img} ${escapeHtml(user.name || "—")} <span class="badge">@${escapeHtml(user.username || "—")}</span></h2>
-    ${row("ID", idHtml)}
-    ${row("Первый раз замечен", escapeHtml(user.first_seen || ""))}
-    ${row("Последний раз", escapeHtml(user.last_seen || ""))}
-    ${row("Телефон", escapeHtml(user.phone || ""))}
-    ${row("Био", escapeHtml(user.bio || ""))}
-    ${row("Теги", escapeHtml(tags))}
-    ${row("Ссылки", links)}
-    ${row("Заметки", escapeHtml(user.notes || ""))}
-    ${renderHistoryBlock("История юзернеймов", user.usernames, user.username)}
-    ${renderHistoryBlock("История имён", user.names, user.name)}`;
+
+  return (
+    '<button type="button" class="modal-close" id="modal-close" aria-label="Закрыть">×</button>' +
+    '<div class="profile-head">' +
+      '<div class="profile-avatar">' + userInitialsMarkup(user) + "</div>" +
+      '<div class="profile-title">' +
+        "<h2>" + escapeHtml(name) + "</h2>" +
+        (username ? '<div class="profile-username">' + (tgLink ? '<a href="' + escapeHtml(tgLink) + '" target="_blank" rel="noopener noreferrer">@' + escapeHtml(username) + "</a>" : "@" + escapeHtml(username)) + "</div>" : "") +
+        '<div class="profile-id">' + (user.id != null ? "ID: " + (idLink ? '<a href="' + escapeHtml(idLink) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(user.id) + "</a>" : escapeHtml(user.id)) : "ID не указан") + "</div>" +
+      "</div>" +
+    "</div>" +
+
+    '<div class="info-grid">' +
+      infoItem("Телефон", user.phone ? escapeHtml(user.phone) : "") +
+      infoItem("Имя в контактах", user.saved_as ? escapeHtml(user.saved_as) : "") +
+      infoItem("Первый раз видели", user.first_seen ? escapeHtml(formatDate(user.first_seen)) : "") +
+      infoItem("Последний раз видели", user.last_seen ? escapeHtml(formatDate(user.last_seen)) : "") +
+      infoItem("Био", user.bio ? escapeHtml(user.bio) : "", true) +
+      infoItem("Теги", tags, true) +
+      infoItem("Ссылки", linksHtml, true) +
+      infoItem("Заметки", user.notes ? escapeHtml(user.notes) : "", true) +
+    "</div>" +
+
+    renderHistory("История username", user.usernames, user.username) +
+    renderHistory("История имён", user.names, user.name)
+  );
 }
 
-function listRow(user, i) {
-  return `<div class="user-row" onclick="showUser(${i})">
-    <div class="row-name">${escapeHtml(user.name || user.username || "Без имени")}</div>
-    <div class="row-username">${user.username ? "@" + escapeHtml(user.username) : ""}</div>
-    <div class="row-meta">${user.id != null ? "ID: " + escapeHtml(user.id) : ""}</div>
-    ${(user.tags && user.tags.length) ? `<div class="row-tags">${user.tags.map((t) => `<field>${escapeHtml(t)}</field>`).join("")}</div>` : ""}
-  </div>`;
-}
-
-function showUser(i) {
-  const user = lastResults[i];
+function openUser(index, pushHash) {
+  const user = lastResults[index];
   if (!user) return;
-  const card = document.getElementById("modal-card");
-  card.innerHTML = userCard(user);
-  document.getElementById("modal").classList.remove("hidden");
+  $("modal-card").innerHTML = profileMarkup(user);
+  $("modal").classList.remove("hidden");
   document.body.style.overflow = "hidden";
+
+  const closeBtn = $("modal-close");
+  if (closeBtn) closeBtn.addEventListener("click", closeModal);
+
+  if (pushHash && user.id != null) {
+    const next = "#id=" + encodeURIComponent(String(user.id));
+    if (location.hash !== next) history.replaceState(null, "", next);
+  }
 }
 
 function closeModal() {
-  document.getElementById("modal").classList.add("hidden");
+  $("modal").classList.add("hidden");
   document.body.style.overflow = "";
+  if (location.hash.indexOf("#id=") === 0) {
+    history.replaceState(null, "", location.pathname + location.search);
+  }
 }
 
-function showResults(users, query) {
-  lastResults = users;
-  const container = document.getElementById("results");
-  const status = document.getElementById("status");
+function openByHash() {
+  const m = location.hash.match(/^#id=(.+)$/);
+  if (!m) return;
+  const id = decodeURIComponent(m[1]);
+  const idx = lastResults.findIndex((u) => String(u.id) === id);
+  if (idx !== -1) openUser(idx, false);
+}
 
-  if (users.length === 0) {
-    status.textContent = `По запросу «${query}» ничего не найдено. Попробуйте другой юзернейм или ID.`;
-    container.innerHTML = "";
-    return;
+function updateStats() {
+  $("stat-total").textContent = String(database.length);
+  const withUsername = database.filter((u) => clean(u.username)).length;
+  $("stat-usernames").textContent = String(withUsername);
+
+  let latest = "";
+  for (const u of database) {
+    const d = String(u.last_seen || u.first_seen || "");
+    if (d > latest) latest = d;
   }
+  $("stat-updated").textContent = latest ? formatDate(latest) : "—";
+}
 
-  status.textContent = `Найдено: ${users.length}`;
-  container.innerHTML = users.map(listRow).join("");
+function applySearch() {
+  const query = $("search-input").value.trim();
+  const sort = $("sort-select").value;
+  const filtered = database.filter((user) => matches(user, query));
+  renderResults(sortUsers(filtered, sort), query);
+  openByHash();
 }
 
 async function loadDatabase() {
-  const res = await fetch(DATA_URL, { cache: "no-cache" });
-  if (!res.ok) throw new Error(`Не удалось загрузить базу (HTTP ${res.status})`);
+  const res = await fetch(DATA_URL, { cache: "no-store" });
+  if (!res.ok) throw new Error("HTTP " + res.status);
   const data = await res.json();
-  database = data.users || [];
-}
-
-function runSearch(query) {
-  if (!query.trim()) {
-    document.getElementById("status").textContent = "Введите юзернейм, имя или ID.";
-    document.getElementById("results").innerHTML = "";
-    return;
-  }
-  showResults(database.filter((u) => matches(u, query)), query.trim());
+  if (!data || !Array.isArray(data.users)) throw new Error("Неверный формат data/users.json");
+  database = data.users.filter((u) => u && typeof u === "object");
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-  const input = document.getElementById("search-input");
-  const button = document.getElementById("search-button");
-  const status = document.getElementById("status");
+  const input = $("search-input");
+  const searchBtn = $("search-button");
+  const clearBtn = $("clear-button");
+  const sortSelect = $("sort-select");
+  const status = $("status");
 
-  status.textContent = "Загружаю базу…";
   try {
     await loadDatabase();
-    status.textContent = `База загружена: ${database.length} записей.`;
-  } catch (e) {
-    status.textContent = "Ошибка загрузки базы: " + e.message;
+    updateStats();
+    status.textContent = "База загружена: " + database.length + " записей.";
+    status.className = "status";
+  } catch (err) {
+    status.textContent = "Ошибка загрузки базы: " + (err && err.message ? err.message : err);
+    status.className = "status error";
+    console.error(err);
   }
 
-  button.addEventListener("click", () => runSearch(input.value));
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(input.value); });
-  input.addEventListener("input", () => { if (input.value.trim()) runSearch(input.value); });
+  applySearch();
 
-  document.getElementById("modal").addEventListener("click", (e) => {
+  searchBtn.addEventListener("click", applySearch);
+  clearBtn.addEventListener("click", () => {
+    input.value = "";
+    applySearch();
+    input.focus();
+  });
+  input.addEventListener("input", applySearch);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") applySearch();
+  });
+  sortSelect.addEventListener("change", applySearch);
+
+  $("results").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-index]");
+    if (!btn) return;
+    openUser(Number(btn.getAttribute("data-index")), true);
+  });
+
+  $("modal").addEventListener("click", (e) => {
     if (e.target.id === "modal") closeModal();
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeModal();
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+        e.preventDefault();
+        input.focus();
+      }
+    }
+  });
 });
