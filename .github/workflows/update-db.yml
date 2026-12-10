@@ -1,0 +1,100 @@
+name: Update TG Users DB
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "data/inbox/**"
+      - "tools/**"
+      - ".github/workflows/update-db.yml"
+  schedule:
+    # Every day at 06:00 UTC — will merge inbox and (optionally) pull from Telegram if secrets are configured.
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      import_inbox:
+        description: "Merge files from data/inbox"
+        required: false
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+      run_tg_pull:
+        description: "Run tg_pull.py (requires TG_API_ID/TG_API_HASH/TG_SESSION secrets)"
+        required: false
+        default: "false"
+        type: choice
+        options: ["true", "false"]
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install optional dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f tools/requirements.txt ]; then pip install -r tools/requirements.txt; fi
+
+      - name: Merge inbox files
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.import_inbox == 'true' }}
+        run: |
+          python tools/merge_inbox.py --db data/users.json --inbox data/inbox --archive data/inbox/processed
+
+      - name: Pull from Telegram (optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tg_pull == 'true' }}
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION_B64: ${{ secrets.TG_SESSION_B64 }}
+        run: |
+          if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ] || [ -z "$TG_SESSION_B64" ]; then
+            echo "TG secrets are not configured (need TG_API_ID, TG_API_HASH, TG_SESSION_B64). Skipping."
+            exit 0
+          fi
+          python -m pip install telethon
+          python - <<'PY'
+          import os, base64, pathlib
+          pathlib.Path('tools').mkdir(exist_ok=True)
+          pathlib.Path('tools/tg.session').write_bytes(base64.b64decode(os.environ['TG_SESSION_B64']))
+          print('Session restored')
+          PY
+          python tools/tg_pull.py --api-id "$TG_API_ID" --api-hash "$TG_API_HASH" --session tools/tg.session --output data/users.json --no-bio
+
+      - name: Validate database
+        run: |
+          python - <<'PY'
+          import json
+          data = json.load(open('data/users.json', encoding='utf-8'))
+          users = data.get('users')
+          assert isinstance(users, list), 'users must be a list'
+          ids = set()
+          for i, u in enumerate(users):
+              assert isinstance(u, dict), f'users[{i}] must be an object'
+              uid = u.get('id')
+              if uid is not None:
+                  assert str(uid) not in ids, f'duplicate id: {uid}'
+                  ids.add(str(uid))
+          print(f'OK: {len(users)} users')
+          PY
+
+      - name: Commit changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/users.json data/inbox
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "chore(db): auto-update users database"
+          git push
