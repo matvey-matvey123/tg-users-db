@@ -1,5 +1,17 @@
-tools/tg.session
-tools/second.session
-__pycache__/
+# Telegram session files (contain auth - never commit)
 *.session
-tools/_*
+*.session-journal
+tools/tg.session
+tools/*.session
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
